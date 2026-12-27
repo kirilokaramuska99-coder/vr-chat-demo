@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Мини VR-чат</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: sans-serif; color: #fff; }
+  canvas { display: block; }
+  #menu { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #111d; z-index: 10; }
+  #menu button { font-size: 20px; padding: 14px 28px; border-radius: 12px; border: 0; }
+  #pad { position: fixed; bottom: 16px; left: 0; right: 0; display: none; justify-content: space-between; padding: 0 16px; z-index: 5; }
+  #pad .col { display: flex; flex-direction: column; gap: 10px; }
+  #pad button { width: 84px; height: 84px; font-size: 18px; border-radius: 50%; border: 0; background: #ffffff55; color: #fff; touch-action: none; }
+  #cam { position: fixed; top: 8px; right: 8px; width: 120px; opacity: .6; display: none; z-index: 5; }
+  #status { position: fixed; top: 8px; left: 8px; font-size: 13px; z-index: 5; }
+</style>
+</head>
+<body>
+<div id="menu">
+  <h2>Мини VR-чат</h2>
+  <button id="btnPhone">Обычный телефон: кнопки</button>
+  <button id="btnVR">VR-бокс: трекинг рук</button>
+</div>
+<div id="status"></div>
+<video id="cam" playsinline muted></video>
+<div id="pad">
+  <div class="col">
+    <button id="bFwd">Вперёд</button>
+    <button id="bBack">Назад</button>
+  </div>
+  <div class="col">
+    <button id="bWaveL">Левая рука</button>
+    <button id="bWaveR">Правая рука</button>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8fc7ff);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 100);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556677, 1.1));
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: 0x66aa66 }));
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+scene.add(new THREE.GridHelper(60, 60, 0x447744, 0x447744));
+
+function makeAvatar(color) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color });
+  const body = new THREE.Mesh(new THREE.Sphere
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(proto + '://' + location.host);
+  ws.onmessage = async (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'hello') {
+      myId = m.id;
+      setStatus('Ты игрок ' + myId + '. В комнате ещё: ' + m.others.length);
+      for (const o of m.others) {
+        addOther(o.id, o.state);
+        await callPeer(o.id);
+      }
+    } else if (m.type === 'join') {
+      addOther(m.id, m.state);
+    } else if (m.type === 'state') {
+      const o = others.get(m.id);
+      if (o) o.state = m.state;
+    } else if (m.type === 'leave') {
+      removeOther(m.id);
+    } else if (m.type === 'signal') {
+      await onSignal(m.from, m.data);
+    }
+  };
+  ws.onclose = () => setStatus('Связь потеряна, обнови страницу');
+}
+
+function addOther(id, state) {
+  if (others.has(id)) return;
+  const colors = [0xe74c3c, 0x3498db, 0xf1c40f, 0x9b59b6, 0xe67e22];
+  const group = makeAvatar(colors[id % colors.length]);
+  scene.add(group);
+  others.set(id, { group, state, pc: null, audioEl: null });
+}
+
+function removeOther(id) {
+  const o = others.get(id);
+  if (!o) return;
+  scene.remove(o.group);
+  if (o.pc) o.pc.close();
+  if (o.audioEl) o.audioEl.remove();
+  others.delete(id);
+}
+
+function makePeer(id) {
+  const o = others.get(id);
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  o.pc = pc;
+  if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+  pc.onicecandidate = (e) => {
+    if (e.candidate) ws.send(JSON.stringify({ type: 'signal', to: id, data: { candidate: e.candidate } }));
+  };
+  pc.ontrack = (e) => {
+    if (!o.audioEl) {
+      o.audioEl = document.createElement('audio');
+      o.audioEl.autoplay = true;
+      document.body.appendChild(o.audioEl);
+    }
+    o.audioEl.srcObject = e.streams[0];
+  };
+  return pc;
+}
+
+async function callPeer(id) {
+  const pc = makePeer(id);
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  ws.send(JSON.stringify({ type: 'signal', to: id, data: { sdp: pc.localDescription } }));
+}
+
+async function onSignal(from, data) {
+  if (!others.has(from)) return;
+  let pc = others.get(from).pc;
+  if (data.sdp) {
+    if (!pc) pc = makePeer(from);
+    await pc.setRemoteDescription(data.sdp);
+    if (data.sdp.type === 'offer') {
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      ws.send(JSON.stringify({ type: 'signal', to: from, data: { sdp: pc.localDescription } }));
+    }
+  } else if (data.candidate && pc) {
+    try { await pc.addIceCandidate(data.candidate); } catch (e) {}
+  }
+}
+
+async function startMic() {
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    setStatus('Микрофон не разрешён, голоса не будет');
+  }
+}
+
+setInterval(() => {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'state', state: me }));
+}, 50);
+  function bindHold(id, key) {
+  const el = document.getElementById(id);
+  const on = (e) => { e.preventDefault(); keys[key] = true; };
+  const off = (e) => { e.preventDefault(); keys[key] = false; };
+  el.addEventListener('touchstart', on, { passive: false });
+  el.addEventListener('touchend', off);
+  el.addEventListener('touchcancel', off);
+  el.addEventListener('mousedown', on);
+  el.addEventListener('mouseup', off);
+  el.addEventListener('mouseleave', off);
+}
+bindHold('bFwd', 'fwd');
+bindHold('bBack', 'back');
+bindHold('bWaveL', 'waveL');
+bindHold('bWaveR', 'waveR');
+
+let vrMode = false;
+let handsTrack = { fist: false, pinch: false };
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.crossOrigin = 'anonymous';
+    s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  });
+}
+
+async function startHandTracking() {
+  setStatus('Загружаю трекинг рук...');
+  await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js');
+  await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js');
+
+  const video = document.getElementById('cam');
+  video.style.display = 'block';
+
+  const hands = new Hands({ locateFile: (f) => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/' + f });
+  hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+
+  hands.onResults((r) => {
+    handsTrack.fist = false;
+    handsTrack.pinch = false;
+    if (!r.multiHandLandmarks) return;
+    r.multiHandLandmarks.forEach((lm, i) => {
+      const tips = [8, 12, 16, 20], mids = [6, 10, 14, 18];
+      let curled = 0;
+      for (let k = 0; k < 4; k++) if (dist(lm[tips[k]], lm[0]) < dist(lm[mids[k]], lm[0])) curled++;
+      if (curled >= 3) handsTrack.fist = true;
+
+      const size = dist(lm[0], lm[9]);
+      if (dist(lm[4], lm[8]) < size * 0.3) handsTrack.pinch = true;
+
+      const hx = (lm[9].x - 0.5) * 1.2;
+      const hy = 1.0 + (0.5 - lm[9].y) * 1.0;
+      const handedness = r.multiHandedness && r.multiHandedness[i] ? r.multiHandedness[i].label : 'Right';
+      const target = handedness === 'Left' ? me.rh : me.lh;
+      target[0] = hx; target[1] = hy; target[2] = 0.4;
+    });
+    if (handsTrack.pinch) setStatus('Щепотка поймана');
+  });
+
+  const cam = new Camera(video, {
+    onFrame: async () => { await hands.send({ image: video }); },
+    width: 320, height: 240, facingMode: 'environment'
+  });
+  await cam.start();
+  setStatus('Трекинг рук работает. Сожми кулак, чтобы идти.');
+}
+
+const clock = new THREE.Clock();
+
+function step(dt) {
+  const speed = 2.0;
+  const go = keys.fwd || (vrMode && handsTrack.fist);
+  if (go) {
+    me.x += Math.sin(me.ry) * -speed * dt;
+    me.z += Math.cos(me.ry) * -speed * dt;
+  }
+  if (keys.back) {
+    me.x += Math.sin(me.ry) * speed * dt;
+    me.z += Math.cos(me.ry) * speed * dt;
+  }
+  const t = performance.now() / 150;
+  if (keys.waveL) { me.lh[1] = 1.5 + Math.sin(t) * 0.25; me.lh[0] = -0.45; }
+  if (keys.waveR) { me.rh[1] = 1.5 + Math.sin(t) * 0.25; me.rh[0] = 0.45; }
+  if (!vrMode && !keys.waveL) { me.lh[0] = -0.4; me.lh[1] = 1.0; }
+  if (!vrMode && !keys.waveR) { me.rh[0] = 0.4; me.rh[1] = 1.0; }
+}
+
+let lastTouchX = null;
+addEventListener('touchstart', (e) => { if (!vrMode && e.target.tagName === 'CANVAS') lastTouchX = e.touches[0].clientX; });
+addEventListener('touchmove', (e) => {
+  if (lastTouchX !== null) {
+    const x = e.touches[0].clientX;
+    me.ry -= (x - lastTouchX) * 0.006;
+    lastTouchX = x;
+  }
+});
+addEventListener('touchend', () => { lastTouchX = null; });
+
+let gyroBase = null;
+addEventListener('deviceorientation', (e) => {
+  if (!vrMode || e.alpha === null) return;
+  if (gyroBase === null) gyroBase = e.alpha;
+  me.ry = (e.alpha - gyroBase) * Math.PI / 180;
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  step(dt);
+
+  camera.position.set(me.x, 1.6, me.z);
+  camera.rotation.set(0, me.ry, 0);
+
+  for (const o of others.values()) {
+    const s = o.state;
+    o.group.position.set(s.x, 0, s.z);
+    o.group.rotation.y = s.ry;
+    o.group.userData.lh.position.set(s.lh[0], s.lh[1], s.lh[2]);
+    o.group.userData.rh.position.set(s.rh[0], s.rh[1], s.rh[2]);
+  }
+  renderer.render(scene, camera);
+}
+
+async function begin(isVR) {
+  vrMode = isVR;
+  document.getElementById('menu').style.display = 'none';
+  if (!isVR) document.getElementById('pad').style.display = 'flex';
+  if (isVR && typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+    try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+  }
+  await startMic();
+  connect();
+  animate();
+  if (isVR) await startHandTracking();
+}
+
+document.getElementById('btnPhone').onclick = () => begin(false);
+document.getElementById('btnVR').onclick = () => begin(true);
+</script>
+</body>
+</html>
